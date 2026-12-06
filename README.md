@@ -46,7 +46,8 @@ twig /path/to/repo
 | `/` | Filter by summary, author or hash prefix (`Enter` keeps, `Esc` clears) |
 | `-` | Split top/bottom |
 | `\|` | Split left/right |
-| `q` / `Esc` | Quit |
+| `Esc` | Clear the active filter |
+| `q` | Quit |
 
 ### Diff screen
 
@@ -56,7 +57,8 @@ twig /path/to/repo
 | `PgUp` / `PgDn`, `Space` | Scroll diff |
 | `g` / `G` | Top / bottom of diff |
 | `-` / `\|` | Split top/bottom / left/right |
-| `Esc` / `q` / `Backspace` | Back to log |
+| `Esc` / `Backspace` | Back to log |
+| `q` | Quit |
 
 ### Staging screen
 
@@ -69,7 +71,8 @@ twig /path/to/repo
 | `Enter` | Stage (unstaged panel) / unstage (staged panel) the selected file |
 | `r` | Refresh status |
 | `-` / `\|` | Split top/bottom / left/right |
-| `Esc` / `q` / `Backspace` | Back to log |
+| `Esc` / `Backspace` | Back to log |
+| `q` | Quit |
 
 ## Notes
 

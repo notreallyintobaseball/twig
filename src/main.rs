@@ -417,7 +417,8 @@ impl App {
         let max_scroll = v.lines.len().saturating_sub(1) as u16;
         let mut changed = false;
         match code {
-            KeyCode::Char('q') | KeyCode::Esc | KeyCode::Backspace => self.staging = None,
+            KeyCode::Esc | KeyCode::Backspace => self.staging = None,
+            KeyCode::Char('q') => self.quit = true,
             KeyCode::Char('s') => {
                 changed = v.focus != Focus::Staged;
                 v.focus = Focus::Staged;
@@ -544,7 +545,8 @@ impl App {
             .selected()
             .map_or(0, |i| d.files[i].lines.len().saturating_sub(1)) as u16;
         match code {
-            KeyCode::Char('q') | KeyCode::Esc | KeyCode::Backspace => self.diff = None,
+            KeyCode::Esc | KeyCode::Backspace => self.diff = None,
+            KeyCode::Char('q') => self.quit = true,
             KeyCode::Down | KeyCode::Char('j') if !d.files.is_empty() => {
                 d.state.select(Some((cur + 1).min(last)));
                 d.scroll = 0;
@@ -609,7 +611,6 @@ impl App {
                 self.filter.clear();
                 self.apply_filter();
             }
-            KeyCode::Esc => self.quit = true,
             KeyCode::Char('/') => self.filtering = true,
             KeyCode::Char('-') => self.direction = Direction::Vertical,
             KeyCode::Char('|') => self.direction = Direction::Horizontal,
@@ -688,7 +689,8 @@ impl App {
                 key("r", "refresh"),
                 key("-", "split top/bottom"),
                 key("|", "split left/right"),
-                key("Esc/q", "back"),
+                key("Esc", "back"),
+                key("q", "quit"),
             ]
             .concat()
         } else if in_diff {
@@ -698,7 +700,8 @@ impl App {
                 key("g/G", "top/bottom"),
                 key("-", "split top/bottom"),
                 key("|", "split left/right"),
-                key("Esc/q", "back"),
+                key("Esc", "back"),
+                key("q", "quit"),
             ]
             .concat()
         } else {
