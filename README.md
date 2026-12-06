@@ -2,13 +2,27 @@
 
 A terminal UI for browsing the commit log and diffs of a git repository, built with [ratatui](https://ratatui.rs) and [git2](https://crates.io/crates/git2).
 
-## Usage
+## Installation
 
 ```sh
-cargo run --release -- [path]
+cargo install --locked --git https://github.com/notreallyintobaseball/twig
 ```
 
-`path` defaults to the current directory and can be anywhere inside a repository.
+This installs the `twig` binary into `~/.cargo/bin`. Prebuilt Linux and Windows binaries are also attached to each [GitHub release](https://github.com/notreallyintobaseball/twig/releases).
+
+## Usage
+
+Run `twig` inside a git repository:
+
+```sh
+twig
+```
+
+To open a repository elsewhere, pass its path:
+
+```sh
+twig /path/to/repo
+```
 
 ## Screens
 
