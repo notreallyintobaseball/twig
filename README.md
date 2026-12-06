@@ -16,6 +16,8 @@ cargo run --release -- [path]
 
 **git diff**: opened with `Enter` on a commit. The left or top pane lists the files changed by the commit, and the other pane shows the diff of the selected file.
 
+**git staging**: opened with `s` on the log screen. The left side has two panels: files in the staging area (top) and files that are modified but not staged, or untracked (bottom). The right pane shows the diff of the selected file. `Enter` stages the selected file when the unstaged panel is focused, and unstages it when the staged panel is focused.
+
 ## Keybindings
 
 ### Log screen
@@ -26,6 +28,7 @@ cargo run --release -- [path]
 | `PgUp` / `PgDn` | Move 15 commits |
 | `g` / `G` | Jump to top / bottom |
 | `Enter` | Open diff of the selected commit |
+| `s` | Open staging screen |
 | `/` | Filter by summary, author or hash prefix (`Enter` keeps, `Esc` clears) |
 | `-` | Split top/bottom |
 | `\|` | Split left/right |
@@ -38,6 +41,19 @@ cargo run --release -- [path]
 | `j` / `k`, `↓` / `↑` | Select file |
 | `PgUp` / `PgDn`, `Space` | Scroll diff |
 | `g` / `G` | Top / bottom of diff |
+| `-` / `\|` | Split top/bottom / left/right |
+| `Esc` / `q` / `Backspace` | Back to log |
+
+### Staging screen
+
+| Key | Action |
+| --- | --- |
+| `s` / `u` | Focus the staged / unstaged panel |
+| `j` / `k`, `↓` / `↑` | Select file in the focused panel |
+| `PgUp` / `PgDn`, `Space` | Scroll diff |
+| `g` / `G` | Top / bottom of diff |
+| `Enter` | Stage (unstaged panel) / unstage (staged panel) the selected file |
+| `r` | Refresh status |
 | `-` / `\|` | Split top/bottom / left/right |
 | `Esc` / `q` / `Backspace` | Back to log |
 

@@ -81,6 +81,117 @@ fn status_char(s: git2::Delta) -> char {
     }
 }
 
+fn styled_diff(lines: &[String]) -> Vec<Line<'static>> {
+    lines
+        .iter()
+        .map(|l| {
+            let style = if l.starts_with("+++") || l.starts_with("---") || l.starts_with("diff ") {
+                Style::new().bold()
+            } else if l.starts_with('+') {
+                Style::new().fg(Color::Green)
+            } else if l.starts_with('-') {
+                Style::new().fg(Color::Red)
+            } else if l.starts_with("@@") {
+                Style::new().fg(Color::Cyan)
+            } else {
+                Style::new()
+            };
+            Line::styled(l.clone(), style)
+        })
+        .collect()
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Focus {
+    Staged,
+    Unstaged,
+}
+
+struct StatusEntry {
+    path: String,
+    marker: char,
+}
+
+struct StagingView {
+    staged: Vec<StatusEntry>,
+    unstaged: Vec<StatusEntry>,
+    staged_state: ListState,
+    unstaged_state: ListState,
+    focus: Focus,
+    lines: Vec<String>,
+    scroll: u16,
+}
+
+fn load_status(repo: &Repository) -> Result<(Vec<StatusEntry>, Vec<StatusEntry>)> {
+    use git2::Status as S;
+    let mut opts = git2::StatusOptions::new();
+    opts.include_untracked(true)
+        .recurse_untracked_dirs(true)
+        .renames_head_to_index(true);
+    let statuses = repo.statuses(Some(&mut opts))?;
+    let (mut staged, mut unstaged) = (Vec::new(), Vec::new());
+    for e in statuses.iter() {
+        let st = e.status();
+        let Ok(path) = e.path() else { continue };
+        let index_marker = [
+            (S::INDEX_NEW, 'A'),
+            (S::INDEX_MODIFIED, 'M'),
+            (S::INDEX_DELETED, 'D'),
+            (S::INDEX_RENAMED, 'R'),
+            (S::INDEX_TYPECHANGE, 'T'),
+        ]
+        .into_iter()
+        .find(|(f, _)| st.contains(*f))
+        .map(|(_, c)| c);
+        let wt_marker = [
+            (S::WT_NEW, '?'),
+            (S::WT_MODIFIED, 'M'),
+            (S::WT_DELETED, 'D'),
+            (S::WT_RENAMED, 'R'),
+            (S::WT_TYPECHANGE, 'T'),
+        ]
+        .into_iter()
+        .find(|(f, _)| st.contains(*f))
+        .map(|(_, c)| c);
+        if let Some(marker) = index_marker {
+            staged.push(StatusEntry { path: path.to_string(), marker });
+        }
+        if let Some(marker) = wt_marker {
+            unstaged.push(StatusEntry { path: path.to_string(), marker });
+        }
+    }
+    Ok((staged, unstaged))
+}
+
+fn load_file_diff(repo: &Repository, path: &str, staged: bool) -> Result<Vec<String>> {
+    let mut opts = git2::DiffOptions::new();
+    opts.pathspec(path)
+        .disable_pathspec_match(true)
+        .include_untracked(true)
+        .show_untracked_content(true);
+    let diff = if staged {
+        let head = repo.head().ok().and_then(|h| h.peel_to_tree().ok());
+        repo.diff_tree_to_index(head.as_ref(), None, Some(&mut opts))?
+    } else {
+        repo.diff_index_to_workdir(None, Some(&mut opts))?
+    };
+    let mut lines = Vec::new();
+    for i in 0..diff.deltas().len() {
+        if let Some(mut patch) = git2::Patch::from_diff(&diff, i)? {
+            let buf = patch.to_buf()?;
+            lines.extend(
+                String::from_utf8_lossy(&buf)
+                    .lines()
+                    .map(|l| l.replace('\t', "    ")),
+            );
+        }
+    }
+    if lines.is_empty() {
+        lines.push("(no textual diff)".to_string());
+    }
+    Ok(lines)
+}
+
 struct FileDiff {
     label: String,
     status: char,
@@ -128,6 +239,7 @@ fn load_diff(repo: &Repository, id: &str) -> Result<Vec<FileDiff>> {
 struct App {
     repo: Repository,
     diff: Option<DiffView>,
+    staging: Option<StagingView>,
     commits: Vec<CommitInfo>,
     /// Indices into `commits` that match the current filter.
     visible: Vec<usize>,
@@ -144,6 +256,7 @@ impl App {
         let mut app = Self {
             repo,
             diff: None,
+            staging: None,
             commits,
             visible: Vec::new(),
             state: ListState::default(),
@@ -189,6 +302,219 @@ impl App {
         let cur = self.state.selected().unwrap_or(0) as isize;
         let max = self.visible.len() as isize - 1;
         self.state.select(Some((cur + delta).clamp(0, max) as usize));
+    }
+
+    fn open_staging(&mut self) -> Result<()> {
+        let (staged, unstaged) = load_status(&self.repo)?;
+        let select = |v: &[StatusEntry]| {
+            let mut st = ListState::default();
+            if !v.is_empty() {
+                st.select(Some(0));
+            }
+            st
+        };
+        let focus = if staged.is_empty() && !unstaged.is_empty() {
+            Focus::Unstaged
+        } else {
+            Focus::Staged
+        };
+        self.staging = Some(StagingView {
+            staged_state: select(&staged),
+            unstaged_state: select(&unstaged),
+            staged,
+            unstaged,
+            focus,
+            lines: Vec::new(),
+            scroll: 0,
+        });
+        self.refresh_staging_diff()
+    }
+
+    fn refresh_staging_diff(&mut self) -> Result<()> {
+        let Some(v) = self.staging.as_mut() else { return Ok(()) };
+        let (list, state, staged) = match v.focus {
+            Focus::Staged => (&v.staged, &v.staged_state, true),
+            Focus::Unstaged => (&v.unstaged, &v.unstaged_state, false),
+        };
+        v.scroll = 0;
+        v.lines = match state.selected().and_then(|i| list.get(i)) {
+            Some(e) => load_file_diff(&self.repo, &e.path, staged)?,
+            None => Vec::new(),
+        };
+        Ok(())
+    }
+
+    /// Stage the selected unstaged file, or unstage the selected staged file.
+    fn toggle_staged(&mut self) -> Result<()> {
+        let Some(v) = self.staging.as_ref() else { return Ok(()) };
+        let (list, state, stage) = match v.focus {
+            Focus::Staged => (&v.staged, &v.staged_state, false),
+            Focus::Unstaged => (&v.unstaged, &v.unstaged_state, true),
+        };
+        let Some(entry) = state.selected().and_then(|i| list.get(i)) else {
+            return Ok(());
+        };
+        let path = std::path::Path::new(&entry.path);
+        let mut index = self.repo.index()?;
+        if stage {
+            let exists = self
+                .repo
+                .workdir()
+                .is_some_and(|w| w.join(path).symlink_metadata().is_ok());
+            if exists {
+                index.add_path(path)?;
+            } else {
+                index.remove_path(path)?;
+            }
+            index.write()?;
+        } else {
+            match self.repo.head().and_then(|h| h.peel(git2::ObjectType::Commit)) {
+                Ok(head) => self.repo.reset_default(Some(&head), [path])?,
+                Err(_) => {
+                    // No commits yet: unstaging means dropping the entry.
+                    index.remove_path(path)?;
+                    index.write()?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Re-read file lists, keep selections in range, and refresh the diff.
+    fn reload_staging(&mut self) -> Result<()> {
+        let (staged, unstaged) = load_status(&self.repo)?;
+        let Some(v) = self.staging.as_mut() else { return Ok(()) };
+        let clamp = |st: &mut ListState, len: usize| {
+            st.select(if len == 0 {
+                None
+            } else {
+                Some(st.selected().unwrap_or(0).min(len - 1))
+            });
+        };
+        clamp(&mut v.staged_state, staged.len());
+        clamp(&mut v.unstaged_state, unstaged.len());
+        v.staged = staged;
+        v.unstaged = unstaged;
+        self.refresh_staging_diff()
+    }
+
+    fn on_staging_key(&mut self, code: KeyCode, mods: KeyModifiers) -> Result<()> {
+        match code {
+            KeyCode::Char('-') => self.direction = Direction::Vertical,
+            KeyCode::Char('|') => self.direction = Direction::Horizontal,
+            KeyCode::Char('c') if mods.contains(KeyModifiers::CONTROL) => self.quit = true,
+            _ => {}
+        }
+        match code {
+            KeyCode::Enter => {
+                self.toggle_staged()?;
+                return self.reload_staging();
+            }
+            KeyCode::Char('r') => return self.reload_staging(),
+            _ => {}
+        }
+        let Some(v) = self.staging.as_mut() else { return Ok(()) };
+        let max_scroll = v.lines.len().saturating_sub(1) as u16;
+        let mut changed = false;
+        match code {
+            KeyCode::Char('q') | KeyCode::Esc | KeyCode::Backspace => self.staging = None,
+            KeyCode::Char('s') => {
+                changed = v.focus != Focus::Staged;
+                v.focus = Focus::Staged;
+            }
+            KeyCode::Char('u') => {
+                changed = v.focus != Focus::Unstaged;
+                v.focus = Focus::Unstaged;
+            }
+            KeyCode::Down | KeyCode::Char('j') | KeyCode::Up | KeyCode::Char('k') => {
+                let down = matches!(code, KeyCode::Down | KeyCode::Char('j'));
+                let (len, st) = match v.focus {
+                    Focus::Staged => (v.staged.len(), &mut v.staged_state),
+                    Focus::Unstaged => (v.unstaged.len(), &mut v.unstaged_state),
+                };
+                if len > 0 {
+                    let cur = st.selected().unwrap_or(0);
+                    let next = if down { (cur + 1).min(len - 1) } else { cur.saturating_sub(1) };
+                    changed = next != cur;
+                    st.select(Some(next));
+                }
+            }
+            KeyCode::PageDown | KeyCode::Char(' ') => v.scroll = (v.scroll + 15).min(max_scroll),
+            KeyCode::PageUp => v.scroll = v.scroll.saturating_sub(15),
+            KeyCode::Home | KeyCode::Char('g') => v.scroll = 0,
+            KeyCode::End | KeyCode::Char('G') => v.scroll = max_scroll,
+            _ => {}
+        }
+        if changed {
+            self.refresh_staging_diff()?;
+        }
+        Ok(())
+    }
+
+    fn draw_staging(&mut self, f: &mut Frame, area: ratatui::layout::Rect) {
+        let Some(v) = self.staging.as_mut() else { return };
+        let [left, right] = Layout::new(
+            self.direction,
+            [Constraint::Percentage(35), Constraint::Percentage(65)],
+        )
+        .areas(area);
+        let [top, bottom] =
+            Layout::vertical([Constraint::Percentage(50), Constraint::Percentage(50)]).areas(left);
+
+        let panel = |entries: &[StatusEntry], title: String, focused: bool| {
+            let items: Vec<ListItem> = entries
+                .iter()
+                .map(|e| {
+                    let color = match e.marker {
+                        'A' | '?' => Color::Green,
+                        'D' => Color::Red,
+                        _ => Color::Yellow,
+                    };
+                    ListItem::new(Span::styled(
+                        format!("{} {}", e.marker, e.path),
+                        Style::new().fg(color),
+                    ))
+                })
+                .collect();
+            let border = if focused {
+                Style::new().fg(Color::Cyan)
+            } else {
+                Style::new().fg(Color::DarkGray)
+            };
+            let hl = if focused {
+                Style::new().add_modifier(Modifier::REVERSED)
+            } else {
+                Style::new()
+            };
+            List::new(items)
+                .block(Block::bordered().border_style(border).title(title))
+                .highlight_style(hl)
+                .highlight_symbol(if focused { "> " } else { "  " })
+        };
+        let staged_list = panel(
+            &v.staged,
+            format!(" Staged [s] ({}) ", v.staged.len()),
+            v.focus == Focus::Staged,
+        );
+        let unstaged_list = panel(
+            &v.unstaged,
+            format!(" Unstaged / untracked [u] ({}) ", v.unstaged.len()),
+            v.focus == Focus::Unstaged,
+        );
+        f.render_stateful_widget(staged_list, top, &mut v.staged_state);
+        f.render_stateful_widget(unstaged_list, bottom, &mut v.unstaged_state);
+
+        let lines = if v.lines.is_empty() {
+            vec![Line::raw("No file selected")]
+        } else {
+            styled_diff(&v.lines)
+        };
+        f.render_widget(
+            Paragraph::new(lines)
+                .scroll((v.scroll, 0))
+                .block(Block::bordered().title(" Diff ")),
+            right,
+        );
     }
 
     fn open_diff(&mut self) -> Result<()> {
@@ -239,6 +565,12 @@ impl App {
         if self.diff.is_some() {
             self.on_diff_key(code, mods);
             return Ok(());
+        }
+        if self.staging.is_some() {
+            return self.on_staging_key(code, mods);
+        }
+        if !self.filtering && code == KeyCode::Char('s') {
+            return self.open_staging();
         }
         if !self.filtering && code == KeyCode::Enter {
             return self.open_diff();
@@ -319,24 +651,7 @@ impl App {
         f.render_stateful_widget(list, files_area, &mut d.state);
 
         let lines: Vec<Line> = match d.state.selected().map(|i| &d.files[i]) {
-            Some(file) => file
-                .lines
-                .iter()
-                .map(|l| {
-                    let style = if l.starts_with("+++") || l.starts_with("---") || l.starts_with("diff ") {
-                        Style::new().bold()
-                    } else if l.starts_with('+') {
-                        Style::new().fg(Color::Green)
-                    } else if l.starts_with('-') {
-                        Style::new().fg(Color::Red)
-                    } else if l.starts_with("@@") {
-                        Style::new().fg(Color::Cyan)
-                    } else {
-                        Style::new()
-                    };
-                    Line::styled(l.clone(), style)
-                })
-                .collect(),
+            Some(file) => styled_diff(&file.lines),
             None => vec![Line::raw("No changes")],
         };
         f.render_widget(
@@ -362,7 +677,21 @@ impl App {
             ]
         };
         let in_diff = self.diff.is_some();
-        let help_line = Line::from(if in_diff {
+        let in_staging = self.staging.is_some();
+        let help_line = Line::from(if in_staging {
+            [
+                key("s", "staged"),
+                key("u", "unstaged"),
+                key("j/k ↑/↓", "file"),
+                key("PgUp/PgDn", "scroll"),
+                key("Enter", "stage/unstage"),
+                key("r", "refresh"),
+                key("-", "split top/bottom"),
+                key("|", "split left/right"),
+                key("Esc/q", "back"),
+            ]
+            .concat()
+        } else if in_diff {
             [
                 key("j/k ↑/↓", "file"),
                 key("PgUp/PgDn", "scroll"),
@@ -378,6 +707,7 @@ impl App {
                 key("PgUp/PgDn", "page"),
                 key("g/G", "top/bottom"),
                 key("Enter", "diff"),
+                key("s", "staging"),
                 key("/", "filter"),
                 key("-", "split top/bottom"),
                 key("|", "split left/right"),
@@ -385,7 +715,13 @@ impl App {
             ]
             .concat()
         });
-        let heading = if in_diff { "git diff" } else { "git logs" };
+        let heading = if in_staging {
+            "git staging"
+        } else if in_diff {
+            "git diff"
+        } else {
+            "git logs"
+        };
         f.render_widget(
             Paragraph::new(format!("{heading} - {}", self.repo_name))
                 .bold()
@@ -396,6 +732,10 @@ impl App {
         f.render_widget(Paragraph::new(help_line), help);
         if self.diff.is_some() {
             self.draw_diff(f, main);
+            return;
+        }
+        if self.staging.is_some() {
+            self.draw_staging(f, main);
             return;
         }
         let [left, right] =
